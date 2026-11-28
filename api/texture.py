@@ -1617,6 +1617,14 @@ def compose_body(
             # it ran down the upper foreleg as a black sleeve (1574) and hooked
             # round the elbow (970). So the field sinks over the last few
             # centimetres inside the edge and the patch rounds off on its own.
+            # separate blobs (PATCH_BLOBS_*): the area cut from one field ran
+            # as a band along the topline and joined over the spine (prod 970's
+            # S across the back, 3938's strip from withers to rump; user 11-29
+            # "등얼룩 선처럼 이어지는데" - smaller blobs only reshuffled it)
+            if PATCH_BLOBS and trunk is not None and trunk.any():
+                field, blobs = _patch_blobs(field, landmarks, trunk, off,
+                                            PATCH_AREA.get(size, PATCH_AREA["medium"]))
+                placed.append(f"patches: {blobs} separate blobs")
             if PATCH_INNER and trunk is not None and region == "back":
                 reach = smooth_on_surface(inside.astype(np.float32), landmarks.position, surface,
                                           PATCH_INNER_M,
@@ -1847,6 +1855,19 @@ PATCH_AREA = {"small": 0.12, "medium": 0.25, "large": 0.45}
 # the edge, and the patch field is lowered by up to PATCH_INNER_DROP (field
 # units, spread PATCH_FIELD_SPREAD) from where it drops under PATCH_INNER_FROM
 # to the edge - the patch stops on its own curve, not on the mask's line.
+# Patches as separate blobs (_patch_blobs): one blob under PATCH_BLOBS_TWO_FROM
+# of the trunk, two under PATCH_BLOBS_THREE_FROM, else three, each centre at
+# least two blob radii plus PATCH_BLOBS_GAP_M from the others, candidates on
+# every PATCH_BLOBS_STRIDE-th texel; PATCH_BLOBS_WOBBLE of the old field kept
+# so the edges are not circles. On 11 patched dogs (11-29): 970's S and a
+# poodle's strip down the spine came apart, the rest kept their look, the
+# large ones (45 % of the trunk) a saddle over the rump.
+PATCH_BLOBS = True
+PATCH_BLOBS_TWO_FROM = 0.2
+PATCH_BLOBS_THREE_FROM = 0.35
+PATCH_BLOBS_STRIDE = 5
+PATCH_BLOBS_GAP_M = 0.04
+PATCH_BLOBS_WOBBLE = 0.6
 PATCH_INNER = True
 PATCH_INNER_M = 0.03
 PATCH_INNER_DROP = 0.5
@@ -1996,6 +2017,40 @@ def _nape_weight(masks: "MaskLibrary", landmarks: Any, shape: tuple[int, ...]) -
               * np.clip((cos - NAPE_FROM_COS) / NAPE_FADE_COS, 0.0, 1.0)
               * np.clip((1.0 - t) / NAPE_END_FADE, 0.0, 1.0))
     return weight.astype(np.float32)
+
+
+def _patch_blobs(field: np.ndarray, landmarks: Any, trunk: np.ndarray, off: np.ndarray,
+                 keep: float) -> tuple[np.ndarray, int]:
+    """The patch field remade as a few separate round blobs (PATCH_BLOBS_*):
+    centres picked where the field is highest, each at least two blob radii
+    and PATCH_BLOBS_GAP_M from the others, a gaussian bump round each, the
+    old field's own wobble kept on the edges. Returns (field, blob count)."""
+    position = landmarks.position.astype(np.float32)
+    step = landmarks.texel_metres()
+    area = float(trunk.sum()) * step * step * keep
+    count = 1 if keep < PATCH_BLOBS_TWO_FROM else 2 if keep < PATCH_BLOBS_THREE_FROM else 3
+    radius = float(np.sqrt(area / (count * np.pi)))
+    rows, cols = np.nonzero(trunk[::PATCH_BLOBS_STRIDE, ::PATCH_BLOBS_STRIDE])
+    rows, cols = rows * PATCH_BLOBS_STRIDE, cols * PATCH_BLOBS_STRIDE
+    points, liking = position[rows, cols], field[rows, cols]
+    centres: list[np.ndarray] = []
+    for _ in range(count):
+        if centres:
+            apart = np.min([np.linalg.norm(points - c, axis=1) for c in centres], axis=0)
+            free = apart >= 2.0 * radius + PATCH_BLOBS_GAP_M
+            if not free.any():
+                break
+            pick = int(np.argmax(np.where(free, liking, -np.inf)))
+        else:
+            pick = int(np.argmax(liking))
+        centres.append(points[pick])
+    sigma = radius / 1.18          # the bump is 0.5 at the blob's radius
+    bump = np.zeros(field.shape, dtype=np.float32)
+    for centre in centres:
+        bump = np.maximum(bump, np.exp(-np.sum((position - centre) ** 2, axis=-1) / (2.0 * sigma * sigma)))
+    wobble = field - float(np.median(field[trunk]))
+    remade = bump * (1.0 - np.clip(off, 0.0, 1.0)) + PATCH_BLOBS_WOBBLE * wobble
+    return remade.astype(np.float32), len(centres)
 
 
 def _patch_place_weight(landmarks: Any, inside: np.ndarray, places: list[str],
