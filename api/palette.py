@@ -946,6 +946,17 @@ COAT_PALE_SHARE = 0.60
 COAT_TABLE_NAMES = frozenset({"tan"})
 COAT_MIN_PIXELS = 1500
 COAT_MIN_SHARE = 0.1
+# Under a coloured border the photo's chroma is the light's as much as the
+# coat's, so it never set the ramps - and red, whose table chroma (53) is
+# nearly twice tan's and fawn's (30), was painted at it whatever the dog: a
+# muted red-brown poodle on a teal floor (coat chroma 32) came out carrot
+# orange (prod 4221, user 11-29 "색이 너무 쨍하단느낌"). A red may now come
+# down to COAT_TINTED_MARGIN times the coat's chroma (over COAT_RENDER_CHROMA),
+# never under COAT_CHROMA_SHARE[0] of the table and never up: the margin is
+# for a cast that greyed the fur (a teal floor under orange fur). Red only:
+# the one red dog of the saved builds this reaches (new3 23) besides 4221.
+COAT_TINTED_NAMES = frozenset({"red"})
+COAT_TINTED_MARGIN = 1.15
 
 
 def chroma_from_coat(appearance: dict, palette: dict[str, tuple[str, str, str]],
@@ -970,7 +981,10 @@ def chroma_from_coat(appearance: dict, palette: dict[str, tuple[str, str, str]],
     lighter = bool(appearance.get("lighter_coat")) and not usable
     dull = (bool(appearance.get("dull_coat")) and bool(coat)
             and (coat.get("border") == "neutral" or bool(appearance.get("dull_any_border")))) or lighter
-    if not dull and not usable:
+    # under a coloured border the coat's chroma may only take a red down (COAT_TINTED_*)
+    tinted = (not usable and not dull and bool(coat) and int(coat.get("pixels") or 0) >= COAT_MIN_PIXELS
+              and float(coat.get("share") or 0.0) >= COAT_MIN_SHARE)
+    if not dull and not usable and not tinted:
         return palette, None
     used: dict[str, int] = {}
     for entry in [*(appearance.get("region_colors") or []), *(appearance.get("markings") or [])]:
@@ -993,7 +1007,14 @@ def chroma_from_coat(appearance: dict, palette: dict[str, tuple[str, str, str]],
     if table < 1e-3 or mid < 1e-3:
         return palette, None
     pale = False
-    if dull:
+    if tinted:
+        if main not in COAT_TINTED_NAMES:
+            return palette, None
+        seen = float(coat["chroma"]) / COAT_RENDER_CHROMA
+        target = max(COAT_TINTED_MARGIN * seen, COAT_CHROMA_SHARE[0] * table)
+        if target >= mid:
+            return palette, None
+    elif dull:
         target = COAT_CHROMA_SHARE[0] * table
     else:
         seen = float(coat["chroma"]) / COAT_RENDER_CHROMA
@@ -1012,6 +1033,7 @@ def chroma_from_coat(appearance: dict, palette: dict[str, tuple[str, str, str]],
         out[name] = tuple(moved)
     return out, {"coat": coat, "main": main, "chroma": [round(mid, 1), round(target, 1)], "scale": round(scale, 2),
                  "names": sorted(used), **({"dull": True} if dull else {}), **({"pale": True} if pale else {}),
+                 **({"tinted_border": True} if tinted else {}),
                  **({"lighter": True} if lighter else {})}
 
 
