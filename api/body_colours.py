@@ -409,8 +409,13 @@ def vote_patches(readings: list[dict[str, Any]]) -> dict[str, Any]:
 # chest dark and places a chest_spots marking in the points colour. The
 # answer was named "spots" and a tan dog with a white chest spot got it 3/3
 # ("a white spot on the chest") - a black front on a tan dog (eval v2 e05).
-CHEST_ROLES = {"dark": "dark", "dark_tan_spots": "dark", "tan": "point", "cream": "cream", "white": "white"}
-BELLY_ROLES = {"dark": "dark", "tan": "point", "cream": "cream", "white": "white"}
+# "tan" is the coat's own warm colour (the question: "any warm brown, red or
+# fawn", "the same warm colour as the back"), not the colour named tan: as
+# the points' colour it painted a solid red poodle's chest and belly in the
+# duller tan, a two-tone dog (prod 4221, user 11-29 "색이 왜이래"); a black
+# and tan dog still gets its tan.
+CHEST_ROLES = {"dark": "dark", "dark_tan_spots": "dark", "tan": "warm", "cream": "cream", "white": "white"}
+BELLY_ROLES = {"dark": "dark", "tan": "warm", "cream": "cream", "white": "white"}
 # the feet only when lighter than the coat: the answer used to only drop the
 # white-leg features, so cream feet stayed the leg's tan (eval v7 e18)
 PAW_ROLES = {"cream": "cream", "white": "white"}
