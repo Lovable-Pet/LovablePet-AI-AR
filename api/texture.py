@@ -591,15 +591,18 @@ def noise_field(shape: tuple[int, int], seed: int) -> np.ndarray:
     return ((total - total.min()) / max(spread, 1e-6)).astype(np.float32)
 
 
-def _select(mask: np.ndarray, field: np.ndarray, keep: float, domain: np.ndarray | None = None) -> np.ndarray:
+def _select(mask: np.ndarray, field: np.ndarray, keep: float, domain: np.ndarray | None = None,
+            floor: float | None = None) -> np.ndarray:
     """Cut a soft-edged patch covering roughly `keep` of the mask (of the
-    domain's texels, when given)."""
+    domain's texels, when given), never cut below `floor` of the field."""
     inside = mask > 0.5
     if domain is not None and (domain & inside).any():
         inside = domain & inside
     if not inside.any():
         return np.zeros_like(mask)
     threshold = float(np.quantile(field[inside], 1.0 - float(np.clip(keep, 0.01, 0.99))))
+    if floor is not None:
+        threshold = max(threshold, floor)
     soft = np.clip((field - threshold) / EDGE_SOFTNESS + 0.5, 0.0, 1.0)
     return (mask * soft).astype(np.float32)
 
@@ -1621,9 +1624,10 @@ def compose_body(
             # as a band along the topline and joined over the spine (prod 970's
             # S across the back, 3938's strip from withers to rump; user 11-29
             # "등얼룩 선처럼 이어지는데" - smaller blobs only reshuffled it)
+            patch_keep = PATCH_AREA.get(size, PATCH_AREA["medium"])
             if PATCH_BLOBS and trunk is not None and trunk.any():
-                field, blobs = _patch_blobs(field, landmarks, trunk, off,
-                                            PATCH_AREA.get(size, PATCH_AREA["medium"]))
+                field, blobs = _patch_blobs(field, landmarks, trunk, off, patch_keep, surface,
+                                            PATCH_SEED + order + 1, on_side="side" in places)
                 placed.append(f"patches: {blobs} separate blobs")
             if PATCH_INNER and trunk is not None and region == "back":
                 reach = smooth_on_surface(inside.astype(np.float32), landmarks.position, surface,
@@ -1633,7 +1637,8 @@ def compose_body(
                 field = field - PATCH_INNER_DROP * np.clip((PATCH_INNER_FROM - reach) / (PATCH_INNER_FROM - 0.5),
                                                            0.0, 1.0)
                 placed.append("patches: rounded inside the back's edge")
-            blob = _select(mask, field, PATCH_AREA.get(size, PATCH_AREA["medium"]), domain=trunk)
+            cut_floor = PATCH_BLOBS_FLOOR if PATCH_BLOBS and PATCH_BLOBS_FLOOR and trunk is not None else None
+            blob = _select(mask, field, patch_keep, domain=trunk, floor=cut_floor)
             if trunk is not None:
                 # no lone round spot beside the patches: its area goes back
                 # to them (PATCH_MIN_PART)
@@ -1648,7 +1653,7 @@ def compose_body(
                                              stride=max(SURFACE_STRIDE,
                                                         round(SURFACE_STRIDE * PATCH_SIGMA_M / 0.035)))
                     field = field - PATCH_SPOT_DROP * np.clip(np.maximum(drop * 4.0, spots), 0.0, 1.0)
-                    blob = _select(mask, field, PATCH_AREA.get(size, PATCH_AREA["medium"]), domain=trunk)
+                    blob = _select(mask, field, patch_keep, domain=trunk, floor=cut_floor)
                     placed.append(f"patches: dropped a spot of {int(spots.sum())} texels")
                 # no pale half-painted spots: where the field rose near the
                 # cut but not past it, a faint grey or tan smudge (e13's
@@ -1862,12 +1867,57 @@ PATCH_AREA = {"small": 0.12, "medium": 0.25, "large": 0.45}
 # so the edges are not circles. On 11 patched dogs (11-29): 970's S and a
 # poodle's strip down the spine came apart, the rest kept their look, the
 # large ones (45 % of the trunk) a saddle over the rump.
+# Round, the same area hung down the flanks as thick discs (prod 209, 970,
+# 1574; user 11-29 "얼룩이 왜 두꺼워짐"): a blob is PATCH_BLOBS_LONG times as
+# long along the body as down the side, its area kept - a fifth less left
+# 970 bare. A small patch is two blobs: one came out a lone round dot (209,
+# 1574). The second goes on the other flank (PATCH_BLOBS_FLANKS), unless the
+# reading put the patches on one side: from the field's highest points both
+# often sat on one flank and the other stayed white (209). Pulled onto the
+# spine, where the photos' patches sit, 970's ran into one band over the
+# back with white holes - the line again. The edge is moved in and out by a
+# surface noise of PATCH_BLOBS_EDGE (field units) at PATCH_BLOBS_EDGE_SCALE
+# of the blob's half width: without it every patch was a smooth ellipse, a
+# sticker on the coat; at a fixed 2 cm the large ones broke into a cow's
+# print with holes and dots beside them (970). The blobs are unequal: the
+# first (the field's highest point) takes 0.5 + PATCH_BLOBS_UNEVEN of the
+# area (of three, 1/3 + it, 1/3 and 1/3 - it), and each is turned by up to
+# PATCH_BLOBS_TILT_DEG about the body's cross axis - equal ovals all lying
+# along the body read as stamped, where a dog's patches grow from pigment
+# cells moving at random and no two match (Mort et al. 2016, Nat. Commun.
+# 7:10288). Bending each blob by a surface noise warp left white holes in
+# 970's (the warp folds at 0.35 of the radius; one hole still at 0.2), and
+# a second, finer edge octave tore the edge like paper and cost 30-45 s a
+# build: both dropped. The cut keeps to the blobs: the area asked for is a
+# share of the trunk, and where the blobs fell partly off it (01's small
+# chihuahua body: blobs 30 % of the trunk against 45 % asked) or a lone spot
+# was dropped and its area handed back (03), the cut sank to 0.24 and then
+# 0.005 of the field and the patches ran into each other and up the neck
+# into the head (user 11-29 "얼룩 왜 자꾸 이어지는거야"). It now stops at
+# PATCH_BLOBS_FLOOR (970's own cut was 0.48, 27's 0.5: both unchanged). Where
+# two blobs meet, the weaker one's bump is taken off PATCH_BLOBS_APART times,
+# so they keep a white seam instead of joining into one saddle (01). Seen
+# from above, a blob on each flank still met its pair over the back as a
+# saddle (970, 01): when the blobs sit on both flanks, the field also sinks
+# by PATCH_BLOBS_SPINE_GAP along the top of the back, over a gaussian of
+# PATCH_BLOBS_SPINE_SCALE of the blob's half width either side of the
+# midline; the flanks seen from the side are unchanged. 7 patched dogs, 11-29.
 PATCH_BLOBS = True
-PATCH_BLOBS_TWO_FROM = 0.2
+PATCH_BLOBS_TWO_FROM = 0.1
 PATCH_BLOBS_THREE_FROM = 0.35
 PATCH_BLOBS_STRIDE = 5
 PATCH_BLOBS_GAP_M = 0.04
 PATCH_BLOBS_WOBBLE = 0.6
+PATCH_BLOBS_LONG = 2.0
+PATCH_BLOBS_FLANKS = True
+PATCH_BLOBS_EDGE = 0.15
+PATCH_BLOBS_EDGE_SCALE = 0.4
+PATCH_BLOBS_UNEVEN = 0.12
+PATCH_BLOBS_TILT_DEG = 25.0
+PATCH_BLOBS_FLOOR = 0.45
+PATCH_BLOBS_APART = 0.6
+PATCH_BLOBS_SPINE_GAP = 0.6
+PATCH_BLOBS_SPINE_SCALE = 0.3
 PATCH_INNER = True
 PATCH_INNER_M = 0.03
 PATCH_INNER_DROP = 0.5
@@ -2020,36 +2070,84 @@ def _nape_weight(masks: "MaskLibrary", landmarks: Any, shape: tuple[int, ...]) -
 
 
 def _patch_blobs(field: np.ndarray, landmarks: Any, trunk: np.ndarray, off: np.ndarray,
-                 keep: float) -> tuple[np.ndarray, int]:
-    """The patch field remade as a few separate round blobs (PATCH_BLOBS_*):
-    centres picked where the field is highest, each at least two blob radii
-    and PATCH_BLOBS_GAP_M from the others, a gaussian bump round each, the
-    old field's own wobble kept on the edges. Returns (field, blob count)."""
+                 keep: float, surface: np.ndarray, seed: int, on_side: bool = False) -> tuple[np.ndarray, int]:
+    """The patch field remade as a few separate blobs (PATCH_BLOBS_*): centres
+    picked where the field is highest, each at least two blob radii and
+    PATCH_BLOBS_GAP_M from the others (the second on the other flank unless
+    the patches were read on one side), a gaussian bump round each, longer
+    along the body than down the side, unequal in size and turned a little,
+    the old field's own wobble and a finer surface noise on the edges. `seed`
+    draws the noise and the turns. Returns (field, blob count)."""
     position = landmarks.position.astype(np.float32)
     step = landmarks.texel_metres()
     area = float(trunk.sum()) * step * step * keep
     count = 1 if keep < PATCH_BLOBS_TWO_FROM else 2 if keep < PATCH_BLOBS_THREE_FROM else 3
     radius = float(np.sqrt(area / (count * np.pi)))
+    uneven = PATCH_BLOBS_UNEVEN
+    shares = [1.0] if count == 1 else [0.5 + uneven, 0.5 - uneven] if count == 2 else \
+        [1.0 / 3.0 + uneven, 1.0 / 3.0, 1.0 / 3.0 - uneven]
+    radii = [float(np.sqrt(area * share / np.pi)) for share in shares]
+    # the blob's half length along the body (y) and half width across it
+    along, across = radius * np.sqrt(PATCH_BLOBS_LONG), radius / np.sqrt(PATCH_BLOBS_LONG)
+    long_scale = np.array([across, along, across], dtype=np.float32) / radius
     rows, cols = np.nonzero(trunk[::PATCH_BLOBS_STRIDE, ::PATCH_BLOBS_STRIDE])
     rows, cols = rows * PATCH_BLOBS_STRIDE, cols * PATCH_BLOBS_STRIDE
     points, liking = position[rows, cols], field[rows, cols]
     centres: list[np.ndarray] = []
-    for _ in range(count):
+    for n in range(count):
         if centres:
-            apart = np.min([np.linalg.norm(points - c, axis=1) for c in centres], axis=0)
-            free = apart >= 2.0 * radius + PATCH_BLOBS_GAP_M
+            # the gap between two blobs' edges, in blob radii stretched along
+            # the body
+            apart = np.min([np.linalg.norm((points - c) / long_scale, axis=1) - (radii[n] + radii[j])
+                            for j, c in enumerate(centres)], axis=0)
+            free = apart >= PATCH_BLOBS_GAP_M
             if not free.any():
                 break
+            if PATCH_BLOBS_FLANKS and not on_side and len(centres) == 1:
+                other = free & (points[:, 0] * centres[0][0] < 0.0)    # x is across, 0 on the midline
+                if other.any():
+                    free = other
             pick = int(np.argmax(np.where(free, liking, -np.inf)))
         else:
             pick = int(np.argmax(liking))
         centres.append(points[pick])
-    sigma = radius / 1.18          # the bump is 0.5 at the blob's radius
+    tilt_rng = np.random.default_rng(seed + 100)
+    sigma = 1.0 / 1.18             # the bump is 0.5 at the blob's edge
     bump = np.zeros(field.shape, dtype=np.float32)
-    for centre in centres:
-        bump = np.maximum(bump, np.exp(-np.sum((position - centre) ** 2, axis=-1) / (2.0 * sigma * sigma)))
+    second = np.zeros(field.shape, dtype=np.float32)     # the second strongest blob, texel by texel
+    for n, centre in enumerate(centres):
+        r = radii[n]
+        blob_along, blob_across = r * np.sqrt(PATCH_BLOBS_LONG), r / np.sqrt(PATCH_BLOBS_LONG)
+        offset = position - centre
+        if PATCH_BLOBS_TILT_DEG:
+            # turned about the body's cross axis (x): a patch running down and back
+            tilt = np.radians(tilt_rng.uniform(-PATCH_BLOBS_TILT_DEG, PATCH_BLOBS_TILT_DEG))
+            ly = np.cos(tilt) * offset[..., 1] + np.sin(tilt) * offset[..., 2]
+            lz = -np.sin(tilt) * offset[..., 1] + np.cos(tilt) * offset[..., 2]
+            offset = np.stack([offset[..., 0], ly, lz], axis=-1)
+        scale = np.array([1.0 / blob_across, 1.0 / blob_along, 1.0 / blob_across], dtype=np.float32)
+        reach = np.sum((offset * scale) ** 2, axis=-1)
+        this = np.exp(-reach / (2.0 * sigma * sigma)).astype(np.float32)
+        second = np.maximum(second, np.minimum(bump, this))
+        bump = np.maximum(bump, this)
+    if PATCH_BLOBS_APART:
+        bump = bump - PATCH_BLOBS_APART * second
+    if (PATCH_BLOBS_SPINE_GAP and not on_side and len(centres) >= 2
+            and any(float(c[0]) * float(centres[0][0]) < 0.0 for c in centres[1:])):
+        z = position[..., 2]
+        low, high = np.percentile(z[trunk], [10, 90])
+        top = np.clip((z - low) / max(float(high - low), 1e-6), 0.0, 1.0)
+        width = PATCH_BLOBS_SPINE_SCALE * across
+        spine = np.exp(-0.5 * (position[..., 0] / width) ** 2) * np.clip((top - 0.6) / 0.3, 0.0, 1.0)
+        bump = bump - PATCH_BLOBS_SPINE_GAP * spine.astype(np.float32)
     wobble = field - float(np.median(field[trunk]))
     remade = bump * (1.0 - np.clip(off, 0.0, 1.0)) + PATCH_BLOBS_WOBBLE * wobble
+    if PATCH_BLOBS_EDGE:
+        rng = np.random.default_rng(seed)
+        fine = smooth_on_surface(rng.random(field.shape).astype(np.float32), landmarks.position, surface,
+                                 PATCH_BLOBS_EDGE_SCALE * across)
+        fine = (fine - float(fine[trunk].mean())) / (float(fine[trunk].std()) or 1.0)
+        remade = remade + PATCH_BLOBS_EDGE * fine
     return remade.astype(np.float32), len(centres)
 
 
